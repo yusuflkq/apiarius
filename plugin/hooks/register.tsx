@@ -71,9 +71,10 @@ import * as R from './repos'
 import * as SR from './registry'
 import * as SE from './sessions'
 import type { DashModel, DeckModel, Kit, UsageInfo } from './ui/types'
-import { chatEndOf, followStep, isAtEndAfter, listStep, type ChatFollow } from './ui/v2/chat'
+import { chatEndOf, followStep, listStep, personStep, sendStep, type ChatFollow } from './ui/v2/chat'
 import { openRowsFor, paneRowsFor } from './ui/v2/fit'
 import { newRenderMemo } from './renderMemo'
+import { newStableButtons } from './stableButtons'
 import * as T from './timeline'
 import { bandOf, deckView, type DeckActions } from './views'
 import * as W from './web'
@@ -310,6 +311,9 @@ export function redraw($: EngineInterface) {
  * press handle, so that click still lands. `redraw` clears it.
  */
 const drawn = newRenderMemo()
+
+/** The pane's and the band's Buttons, each kept while it looks the same (hooks/stableButtons.ts), so a click made as they are drawn anew still lands. */
+const buttons = newStableButtons()
 
 /** What the git half of the screen shows: not when git was read, only whether it has been and what it found. */
 function gitKeyOf(state: G.GitState): string {
@@ -1508,7 +1512,9 @@ function scrollTo($: EngineInterface, key: string, block: 'start' | 'nearest' = 
       void $.ui
         .scroll({ to: { key }, in: PANE, block })
         .then(result => {
-          if (result.deny !== undefined && tries > 1) scrollTo($, key, block, tries - 1)
+          // the move may have taken the window off its end: nothing holds it there now
+          if (result.deny === undefined) chatFollow.isHeld = false
+          else if (tries > 1) scrollTo($, key, block, tries - 1)
         })
         .catch(() => undefined)
     } catch {
@@ -1525,7 +1531,7 @@ function scrollTo($: EngineInterface, key: string, block: 'start' | 'nearest' = 
  * it, a new filter) or you send from it, and while your own scrolling
  * (`ui.scroll`) leaves you there; not once you scroll up, by a row or more.
  */
-export const chatFollow: ChatFollow = { isShown: false, end: '', isAtEnd: false }
+export const chatFollow: ChatFollow = { isShown: false, end: '', isAtEnd: false, isHeld: false }
 
 /**
  * Takes the pane to its end, where the engine keeps it while the drawing
@@ -1539,7 +1545,13 @@ function scrollToEnd($: EngineInterface) {
     if (!chatFollow.isShown || !chatFollow.isAtEnd || SR.isListOpen()) return
     noteMove('end')
     try {
-      void $.ui.scroll({ in: PANE, to: 'end' }).catch(() => undefined)
+      void $.ui
+        .scroll({ in: PANE, to: 'end' })
+        .then(result => {
+          // held there from now on, unless you scrolled up as it landed
+          if (result.deny === undefined) chatFollow.isHeld = chatFollow.isShown && chatFollow.isAtEnd
+        })
+        .catch(() => undefined)
     } catch {
       // no scroll on this engine: the pane stays where it is
     }
@@ -1565,7 +1577,8 @@ function scrollToStart($: EngineInterface) {
 
 /**
  * At each drawing of the pane: Chat coming into view takes the pane to its
- * end, and something new at Chat's end does too while you were there; Chat
+ * end, and something new at Chat's end does too while you were there and
+ * the engine does not hold the pane there already; Chat
  * leaving view while the pane kept to its end takes it to the top of what
  * shows instead. While the list of sessions is dropped over the tabs, no
  * drawing moves the pane. Anything else leaves the pane to you.
@@ -1763,7 +1776,7 @@ function actionsFor($: EngineInterface): DeckActions {
         $.ui.toast('Sample data: nothing is sent. Back to this chat to talk to your agents.')
         return
       }
-      chatFollow.isAtEnd = true
+      sendStep(chatFollow)
       void sendChat($, agentId, text, W.cmdIdOf({ id: ackId }))
     },
     review: text => fillReview($, text),
@@ -1788,13 +1801,14 @@ function actionsFor($: EngineInterface): DeckActions {
   }
 }
 
-function kitOf(ui: ReturnType<EngineInterface['ui']['resolve']>, surface: Kit['surface'], columns: number, rows?: number): Kit {
+/** What a drawing of `site` (the pane or the band on a surface) is built with: made once for each drawing. */
+function kitOf(site: string, ui: ReturnType<EngineInterface['ui']['resolve']>, surface: Kit['surface'], columns: number, rows?: number): Kit {
   return {
     surface,
     ...(rows !== undefined ? { rows } : {}),
     Box: ui.Box,
     Text: ui.Text,
-    Button: ui.Button,
+    Button: buttons.of(site, ui.Button),
     Code: ui.Code,
     Markdown: ui.Markdown,
     columns,
@@ -3336,7 +3350,7 @@ export const register: Register = on => {
     // the terminal: the drawing no taller than the pane's room and the terminal allow (`paneRowsFor`), Chat's newest messages and the Dashboard's sections cut to fit
     const rows = e.surface === 'terminal' ? paneRowsFor(e.props.scroll.bodyRows, e.viewport?.rows) : undefined
     return drawn.of(`pane:${e.surface}`, [e.props.bodyColumns, rows ?? 0, shownKey, view], () => {
-      const kit = kitOf($.ui.resolve(e), e.surface, Math.max(24, e.props.bodyColumns - 1), rows)
+      const kit = kitOf(`pane:${e.surface}`, $.ui.resolve(e), e.surface, Math.max(24, e.props.bodyColumns - 1), rows)
       return deckView(kit, modelOf(now), actionsFor($), dashOf(now, e.surface, $))
     })
   })
@@ -3363,7 +3377,7 @@ export const register: Register = on => {
 
   // your own scrolling of the pane: whether it leaves you at the end, where Chat keeps to its newest message; read from the move as you made it, before the engine answers, so nothing the deck does meanwhile takes you back down
   on('ui.scroll', { component: 'Pane', requestId: PANE }, async ($, e, next) => {
-    if (e.origin.kind === 'person') chatFollow.isAtEnd = isAtEndAfter(e)
+    if (e.origin.kind === 'person') personStep(chatFollow, e)
     return next(e)
   })
 
@@ -3380,7 +3394,7 @@ export const register: Register = on => {
     const key = screenKey(now)
     if (!isPaneOpen) shownKey = key
     return drawn.of(`band:${e.surface}`, [e.props.bodyColumns, key, view, theirs, heldQueue().version], () => {
-      const kit = kitOf($.ui.resolve(e), e.surface, Math.max(24, e.props.bodyColumns))
+      const kit = kitOf(`band:${e.surface}`, $.ui.resolve(e), e.surface, Math.max(24, e.props.bodyColumns))
       return bandOf(kit, { ...modelOf(now), band }, actionsFor($), theirs) ?? theirs
     })
   })

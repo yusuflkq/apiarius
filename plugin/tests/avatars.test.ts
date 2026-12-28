@@ -82,16 +82,18 @@ test('a desktop draws each agent`s face as the library`s own document, robots by
   // the cards first, in their order: each the library's robot, 22 px, with its status dot, moving as its status does
   for (const [i, row] of order.entries()) {
     expect(faces[i]?.props.alt).toBe(`${row.title}'s avatar`)
-    expect(faces[i]?.props.source).toBe(faceOf(row, 22, { dot: true, animated: true }))
+    const isMoving = !row.isStopped && ['starting', 'running', 'waiting'].includes(row.status)
+    expect(faces[i]?.props.source).toBe(faceOf(row, 22, { dot: true, animated: isMoving }))
     expect(faces[i]?.props).toMatchObject({ width: 22, height: 22 })
-    // moving, it is drawn in a frame the Desktop keeps across redraws (an image's motion would start over at each)
-    expect(faces[i]?.props.isInteractive).toBe(true)
-    expect(String(faces[i]?.props.source)).toContain('@keyframes')
+    // moving, it is drawn in a frame the Desktop keeps across redraws (an image's motion would start over at each); one that ended is an image, no frame kept alive for it
+    expect(faces[i]?.props.isInteractive).toBe(isMoving ? true : undefined)
+    expect(String(faces[i]?.props.source).includes('@keyframes')).toBe(isMoving)
   }
+  expect(groups.finished.length).toBeGreaterThan(0)
   // a stopped agent looks idle; the Orchestrator is `main`
   const scout = rows.find(row => row.id === IDS.scout)!
   expect(scout.isStopped).toBe(true)
-  expect(faces.some(svg => svg.props.source === faceOf(scout, 22, { dot: true, animated: true }))).toBe(true)
+  expect(faces.some(svg => svg.props.source === faceOf(scout, 22, { dot: true }))).toBe(true)
   // Recent activity's rows: the agent's face, still, no dot
   const builder = rows.find(row => row.id === IDS.builder)!
   const listed = faces.filter(svg => svg.props.source === faceOf(builder, 20))

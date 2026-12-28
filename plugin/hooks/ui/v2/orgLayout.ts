@@ -1,6 +1,6 @@
 /**
  * The Org tab's chart in cells: where each agent's card sits and the
- * box-drawing connectors between them. It is the web deck's tree
+ * straight lines that join them. It is the web deck's tree
  * (web/org.mjs `layoutOrg`), fitted to a pane 68 to 84 columns wide:
  *
  * - the Orchestrator at the top, its agents below, nested agents under their parent;
@@ -53,6 +53,8 @@ export type OrgProps = {
 /** A card's cells across and down: a round border around four lines (name, type, model and tokens, now). */
 export const CARD_W = 25
 export const CARD_H = 6
+/** The widest a card grows in a pane with room to spare (the pane's own chart: `orgLayoutOf`'s `cardW`); odd, as CARD_W is. */
+export const CARD_W_MOST = 37
 /** Cells between sibling subtrees: the trunk runs down the middle one of a wrapped row's gap. */
 export const GAP_X = 3
 /** Rows between a card and the row of cards under it: the stem, then the bus. */
@@ -74,14 +76,14 @@ export const MAX_NODES = 1200
 /**
  * What each part of a drawing costs in that count: the frame (the region,
  * the chart and the note), a card, a card clipped at the chart's bottom edge,
- * a stretch of `─` clipped to its cells, one glyph, a run down.
+ * a line of the connectors (its cells, and its ink in them).
  */
-export const NODES = { frame: 4, card: 12, cutCard: 13, stretch: 4, glyph: 3, down: 3 } as const
+export const NODES = { frame: 4, card: 12, cutCard: 13, line: 2 } as const
 /** Columns inside a card's border and its one cell of padding each side. */
 export const CARD_TEXT = CARD_W - 4
 
-/** A card's centre column, from its left edge (CARD_W is odd: a true centre). */
-const HALF = (CARD_W - 1) / 2
+/** A card's centre column, from its left edge (a card's width is odd: a true centre). */
+const halfOf = (cardW: number) => (cardW - 1) / 2
 
 /** How lively a connector is: 2 leads to a running agent, 1 to a waiting one, 0 otherwise. */
 export type OrgHeat = 0 | 1 | 2
@@ -96,10 +98,12 @@ export type OrgCard = {
 }
 
 /**
- * A run of connector glyphs in one colour: across from its first cell, or
- * down from it when `down` (one glyph a row).
+ * One straight line of the connectors, in one colour. Down (`down`): in the
+ * middle of column `x`, from the top edge of row `y` over `length` rows.
+ * Across: along the top edge of row `y`, from the middle of column `x` to the
+ * middle of the column `length` further right.
  */
-export type OrgSegment = { x: number; y: number; glyphs: string; down: boolean; heat: OrgHeat }
+export type OrgLine = { x: number; y: number; length: number; down: boolean; heat: OrgHeat }
 
 export type OrgLayout = {
   /** The chart's cells across and down. */
@@ -107,7 +111,10 @@ export type OrgLayout = {
   height: number
   /** In tree order: a parent before its children. */
   cards: OrgCard[]
-  segments: OrgSegment[]
+  /** The cells across each card takes: CARD_W, or as wide as `orgLayoutOf` was asked for. */
+  cardW: number
+  /** The connectors, the livelier ones last, so a surface that draws them in order draws those on top. */
+  lines: OrgLine[]
   /** Agents past MAX_AGENTS, left out. */
   hidden: number
   /** The Orchestrator's centre column (the first root's): where a chart wider than its region starts. */
@@ -265,9 +272,9 @@ function trunkShift(start: number, widths: readonly number[]): number {
 }
 
 /** A level laid out as these rows: each centred under the parent (a lone card right under it), the trunk kept clear. */
-function rowsOf(groups: readonly OrgAgent[][], boxes: ReadonlyMap<string, Measure>, isColumn = false): Measure {
-  let lo = -HALF
-  let hi = HALF
+function rowsOf(groups: readonly OrgAgent[][], boxes: ReadonlyMap<string, Measure>, cardW: number, isColumn = false): Measure {
+  let lo = -halfOf(cardW)
+  let hi = halfOf(cardW)
   let y = CARD_H + GAP_Y
   const rows: Row[] = []
   groups.forEach((list, ri) => {
@@ -285,7 +292,7 @@ function rowsOf(groups: readonly OrgAgent[][], boxes: ReadonlyMap<string, Measur
 }
 
 /** How far right of its parent's left edge a column's subtree starts: the parent's centre, then two cells past the trunk. */
-const COLUMN_INDENT = HALF + Math.floor(GAP_X / 2) + 1
+const columnIndentOf = (cardW: number) => halfOf(cardW) + Math.floor(GAP_X / 2) + 1
 
 /**
  * Measures each subtree bottom up. A level wider than `budget` wraps into the
@@ -295,26 +302,26 @@ const COLUMN_INDENT = HALF + Math.floor(GAP_X / 2) + 1
  * With `lone`, for a pane that cannot pan: a level that fits in no rows of
  * two or more goes one subtree a row, a column right of the trunk; and each
  * level below is measured in the room such a column leaves it
- * (COLUMN_INDENT less a level), so the whole fits where it can.
+ * (columnIndentOf less a level), so the whole fits where it can.
  */
-function measureAll(tree: Tree, budget: number, lone = false): Map<string, Measure> {
+function measureAll(tree: Tree, budget: number, cardW: number, lone = false): Map<string, Measure> {
   const boxes = new Map<string, Measure>()
   const least = lone ? 1 : 2
   const measure = (a: OrgAgent, room: number) => {
     const kids = tree.kids.get(a.id) ?? []
-    for (const k of kids) measure(k, lone ? Math.max(CARD_W, room - COLUMN_INDENT) : room)
+    for (const k of kids) measure(k, lone ? Math.max(cardW, room - columnIndentOf(cardW)) : room)
     if (kids.length === 0) {
-      boxes.set(a.id, { w: CARD_W, h: CARD_H, cx: HALF, rows: [] })
+      boxes.set(a.id, { w: cardW, h: CARD_H, cx: halfOf(cardW), rows: [] })
       return
     }
-    let best = rowsOf([kids], boxes)
+    let best = rowsOf([kids], boxes, cardW)
     if (best.w > room && kids.length > least) {
       const isDeep = (k: OrgAgent) => (tree.kids.get(k.id) ?? []).length > 0
       const order = [...kids.filter(k => !isDeep(k)), ...kids.filter(isDeep)]
       let narrowest = best
       let fits = false
       for (let k = kids.length - 1; k >= least && !fits; k--) {
-        const option = rowsOf(groupsOf(order, k), boxes, k === 1)
+        const option = rowsOf(groupsOf(order, k), boxes, cardW, k === 1)
         if (option.w <= room) {
           best = option
           fits = true
@@ -328,124 +335,83 @@ function measureAll(tree: Tree, budget: number, lone = false): Map<string, Measu
   return boxes
 }
 
-const UP = 1
-const DOWN = 2
-const LEFT = 4
-const RIGHT = 8
-
-/** The light box-drawing glyphs, each with the strokes it draws. */
-const SHAPES: readonly (readonly [string, number])[] = [
-  ['│', UP | DOWN],
-  ['─', LEFT | RIGHT],
-  ['┌', DOWN | RIGHT],
-  ['┐', DOWN | LEFT],
-  ['└', UP | RIGHT],
-  ['┘', UP | LEFT],
-  ['├', UP | DOWN | RIGHT],
-  ['┤', UP | DOWN | LEFT],
-  ['┬', DOWN | LEFT | RIGHT],
-  ['┴', UP | LEFT | RIGHT],
-  ['┼', UP | DOWN | LEFT | RIGHT],
-]
-
-/** A cell's glyph by its strokes; a lone stroke draws as its straight line. */
-const GLYPHS: Record<number, string> = Object.fromEntries([...SHAPES.map(([g, s]) => [s, g]), [UP, '│'], [DOWN, '│'], [LEFT, '─'], [RIGHT, '─']])
-
-/** Each glyph's strokes: what a test walks the connectors by. */
-export const GLYPH_STROKES: Readonly<Record<string, { up: boolean; down: boolean; left: boolean; right: boolean }>> = Object.fromEntries(
-  SHAPES.map(([g, s]) => [g, { up: (s & UP) > 0, down: (s & DOWN) > 0, left: (s & LEFT) > 0, right: (s & RIGHT) > 0 }]),
-)
-
 const heatOf = (status: OrgStatus): OrgHeat => (status === 'running' || status === 'starting' ? 2 : status === 'waiting' ? 1 : 0)
 
-type Cell = { strokes: number; heat: OrgHeat }
+/** A stretch along one line, from `from` to `to`. */
+type Span = { from: number; to: number }
 
-/** The connector cells, by row then column. */
-class Grid {
-  readonly rows = new Map<number, Map<number, Cell>>()
+/** The connectors as they are laid: every edge's stretches, by their direction, colour and line, joined where they meet. */
+class Wires {
+  readonly spans = new Map<string, { down: boolean; heat: OrgHeat; at: number; spans: Span[] }>()
 
-  add(x: number, y: number, strokes: number, heat: OrgHeat) {
-    let row = this.rows.get(y)
-    if (!row) this.rows.set(y, (row = new Map()))
-    const cell = row.get(x)
-    if (cell) {
-      cell.strokes |= strokes
-      if (heat > cell.heat) cell.heat = heat
-    } else row.set(x, { strokes, heat })
+  add(down: boolean, heat: OrgHeat, at: number, from: number, to: number) {
+    if (from === to) return
+    const key = `${down} ${heat} ${at}`
+    const line = this.spans.get(key) ?? { down, heat, at, spans: [] }
+    line.spans.push({ from: Math.min(from, to), to: Math.max(from, to) })
+    this.spans.set(key, line)
   }
 
   /**
-   * One parent to one child: down from under the parent's centre (`px`, `top`)
-   * to the bus row `bus`, along it to the child's centre `kx`, and down into
-   * the child's top border, the row under the bus.
+   * One parent to one child: down from under the parent (`top`) in its centre
+   * column `px` to the bus, along it to the child's centre column `kx`, and
+   * down to the child's top edge (`kid`). The bus runs along the middle of the
+   * gap over the child.
    */
-  edge(px: number, top: number, kx: number, bus: number, heat: OrgHeat) {
-    for (let y = top; y < bus; y++) this.add(px, y, UP | DOWN, heat)
-    if (kx === px) {
-      this.add(px, bus, UP | DOWN, heat)
-      return
-    }
-    const step = kx > px ? 1 : -1
-    this.add(px, bus, UP | (step > 0 ? RIGHT : LEFT), heat)
-    for (let x = px + step; x !== kx; x += step) this.add(x, bus, LEFT | RIGHT, heat)
-    this.add(kx, bus, DOWN | (step > 0 ? LEFT : RIGHT), heat)
+  edge(px: number, top: number, kx: number, kid: number, heat: OrgHeat) {
+    const bus = kid - GAP_Y / 2
+    this.add(true, heat, px, top, bus)
+    this.add(false, heat, bus, px, kx)
+    this.add(true, heat, kx, bus, kid)
   }
 
-  /** The cells as runs of one colour: across where they touch in a row, a lone cell's column merged downwards. */
-  segments(): OrgSegment[] {
-    const across: OrgSegment[] = []
-    const singles: OrgSegment[] = []
-    const keep = (run: OrgSegment) => (run.glyphs.length === 1 ? singles : across).push(run)
-    for (const y of [...this.rows.keys()].sort((a, b) => a - b)) {
-      let run: OrgSegment | null = null
-      for (const [x, cell] of [...this.rows.get(y)!.entries()].sort((a, b) => a[0] - b[0])) {
-        const glyph = GLYPHS[cell.strokes] ?? '┼'
-        if (run && x === run.x + run.glyphs.length && cell.heat === run.heat) {
-          run.glyphs += glyph
+  /** The lines, each as long as its stretches reach unbroken, by heat (the grey ones first), then across before down. */
+  lines(): OrgLine[] {
+    const out: OrgLine[] = []
+    for (const { down, heat, at, spans } of this.spans.values()) {
+      spans.sort((a, b) => a.from - b.from)
+      let last: Span | null = null
+      const keep = ({ from, to }: Span) => out.push({ x: down ? at : from, y: down ? from : at, length: to - from, down, heat })
+      for (const span of spans) {
+        if (last && span.from <= last.to) {
+          last.to = Math.max(last.to, span.to)
           continue
         }
-        if (run) keep(run)
-        run = { x, y, glyphs: glyph, down: false, heat: cell.heat }
+        if (last) keep(last)
+        last = { ...span }
       }
-      if (run) keep(run)
+      if (last) keep(last)
     }
-    singles.sort((a, b) => a.x - b.x || a.y - b.y)
-    const down: OrgSegment[] = []
-    for (const one of singles) {
-      const last = down[down.length - 1]
-      if (last && last.x === one.x && last.heat === one.heat && last.y + last.glyphs.length === one.y) {
-        last.glyphs += one.glyphs
-        last.down = true
-      } else down.push({ ...one })
-    }
-    return [...across, ...down]
+    return out.sort((a, b) => a.heat - b.heat || Number(a.down) - Number(b.down) || a.y - b.y || a.x - b.x)
   }
 }
 
 /**
  * The chart for these agents in a region `columns` wide: card positions and
- * connector segments, in cells, the chart's own top-left at (0, 0).
+ * connector lines, in cells, the chart's own top-left at (0, 0).
  *
  * `columns` is the wrapping budget; 0 or less wraps nothing. `lone` lets a
  * level that fits no other way go one subtree a row (the pane's own chart,
- * which cannot pan); the Client's chart keeps rows of two and pans.
+ * which cannot pan); the Client's chart keeps rows of two and pans. `cardW`
+ * (odd) lays out wider cards than CARD_W.
  */
-export function orgLayoutOf(agents: readonly OrgAgent[], columns: number, opts: { lone?: boolean } = {}): OrgLayout {
+export function orgLayoutOf(agents: readonly OrgAgent[], columns: number, opts: { lone?: boolean; cardW?: number } = {}): OrgLayout {
+  const cardW = opts.cardW ?? CARD_W
   const tree = treeOf(orgAgentsOf(agents))
   const budget = columns > 0 ? columns : Number.POSITIVE_INFINITY
-  const boxes = measureAll(tree, budget, opts.lone === true)
+  const boxes = measureAll(tree, budget, cardW, opts.lone === true)
   const cards: OrgCard[] = []
-  const grid = new Grid()
+  const wires = new Wires()
 
   const place = (a: OrgAgent, left: number, top: number, depth: number) => {
     const m = boxes.get(a.id)!
     const cx = left + m.cx
-    cards.push({ agent: a, x: cx - HALF, y: top, depth })
+    cards.push({ agent: a, x: cx - halfOf(cardW), y: top, depth })
     for (const row of m.rows) {
       let x = cx + row.start
       for (const k of row.kids) {
         const km = boxes.get(k.id)!
-        grid.edge(cx, top + CARD_H, x + km.cx, top + row.top - 1, heatOf(k.status))
+        wires.edge(cx, top + CARD_H, x + km.cx, top + row.top, heatOf(k.status))
         place(k, x, top + row.top, depth + 1)
         x += km.w + GAP_X
       }
@@ -465,9 +431,10 @@ export function orgLayoutOf(agents: readonly OrgAgent[], columns: number, opts: 
     width: tree.roots.length > 0 ? left - ROOT_GAP : 0,
     height,
     cards,
-    segments: grid.segments(),
+    cardW,
+    lines: wires.lines(),
     hidden: tree.hidden,
-    focus: first ? first.x + HALF : 0,
+    focus: first ? first.x + halfOf(cardW) : 0,
   }
 }
 
@@ -569,7 +536,7 @@ export function orgCardAt(layout: OrgLayout, view: OrgView, x: number, y: number
   const cx = x - view.x
   const cy = y - view.y
   for (const card of layout.cards) {
-    if (cx >= card.x && cx < card.x + CARD_W && cy >= card.y && cy < card.y + CARD_H) return card.agent.id
+    if (cx >= card.x && cx < card.x + layout.cardW && cy >= card.y && cy < card.y + CARD_H) return card.agent.id
   }
   return null
 }
@@ -579,48 +546,45 @@ export function orgCardsIn(layout: OrgLayout, view: OrgView): OrgCard[] {
   return layout.cards.filter(card => {
     const x = view.x + card.x
     const y = view.y + card.y
-    return x + CARD_W > 0 && x < view.columns && y + CARD_H > 0 && y < view.rows
+    return x + layout.cardW > 0 && x < view.columns && y + CARD_H > 0 && y < view.rows
   })
 }
 
-/**
- * The part of a segment that shows in the view, in region cells (its glyphs
- * across, or down one a row), or null when none does.
- */
-export function orgSegmentIn(segment: OrgSegment, view: OrgView): { x: number; y: number; glyphs: string; down: boolean } | null {
-  const x = view.x + segment.x
-  const y = view.y + segment.y
-  const length = segment.glyphs.length
-  if (!segment.down) {
-    if (y < 0 || y >= view.rows) return null
-    const from = Math.max(0, -x)
-    const to = Math.min(length, view.columns - x)
-    return to > from ? { x: x + from, y, glyphs: segment.glyphs.slice(from, to), down: false } : null
-  }
-  if (x < 0 || x >= view.columns) return null
-  const from = Math.max(0, -y)
-  const to = Math.min(length, view.rows - y)
-  return to > from ? { x, y: y + from, glyphs: segment.glyphs.slice(from, to), down: true } : null
+/** The part of a line that shows in the view, in region cells, or null when none does. */
+export function orgLineIn(line: OrgLine, view: OrgView): OrgLine | null {
+  const x = view.x + line.x
+  const y = view.y + line.y
+  const [across, down] = line.down ? [0, line.length] : [line.length, 0]
+  if (line.down ? x < 0 || x >= view.columns : y < 0 || y >= view.rows) return null
+  const left = Math.max(0, x)
+  const top = Math.max(0, y)
+  const length = line.down ? Math.min(view.rows, y + down) - top : Math.min(view.columns - 1, x + across) - left
+  return length > 0 ? { x: left, y: top, length, down: line.down, heat: line.heat } : null
 }
 
+/** How far past its ends a line across reaches, in cells, both ends together: about the thickness of the lines down it meets, so corners close. */
+const REACH = 0.2
+
+/** The Box a line's ink is: nothing in it and no padding, so it is its border alone. */
+export type OrgInk = { width: number; height: number; borderStyle: 'single'; paddingX: 0; paddingY: 0; flexShrink: 0 }
+
 /**
- * A run of connector glyphs across, cut into pieces each drawn from its own
- * cell (`at`, from the run's first): every stretch of straight `─` one
- * piece, every other glyph (a corner, a tee, a crossing) one of its own.
+ * The two Boxes a line is drawn with, in place of box-drawing glyphs: a
+ * desktop draws those in its proportional face, narrower than a cell and
+ * shorter than a row, so a line of them breaks up and misses its corners.
  *
- * A surface whose box-drawing glyphs are wider than its cells (the
- * desktop's are about 1.17 cells) would draw a whole run longer than its
- * cells, its junctions off the cards' centres; drawn so, each junction sits
- * on its cell, and each stretch, clipped to its cells, ends where it should.
+ * `cells` is the whole cells the line runs through, placed as a card is;
+ * `ink`, centred in them, the line itself. Centred, not placed part of a cell
+ * in: a Client's Box placed so is put at its parent's edge by an app that
+ * places whole cells only. The ink is a Box of no width (or no height), so
+ * its borders meet, two pixels thick: a border is whole pixels wherever it
+ * falls, where a filled Box part of a cell thick is drawn thinner or thicker
+ * by its place.
  */
-export function orgPiecesOf(glyphs: string): { at: number; glyphs: string }[] {
-  const pieces: { at: number; glyphs: string }[] = []
-  Array.from(glyphs).forEach((glyph, at) => {
-    const last = pieces[pieces.length - 1]
-    if (glyph === '─' && last && last.glyphs.startsWith('─') && last.at + last.glyphs.length === at) last.glyphs += glyph
-    else pieces.push({ at, glyphs: glyph })
-  })
-  return pieces
+export function orgLineBoxOf(line: OrgLine): { cells: { left: number; top: number; width: number; height: number }; ink: OrgInk } {
+  const ink = { borderStyle: 'single', paddingX: 0, paddingY: 0, flexShrink: 0 } as const
+  if (line.down) return { cells: { left: line.x, top: line.y, width: 1, height: line.length }, ink: { ...ink, width: 0, height: line.length } }
+  return { cells: { left: line.x, top: line.y, width: line.length + 1, height: 0 }, ink: { ...ink, width: line.length + REACH, height: 0 } }
 }
 
 // -------------------------------------------------------------- the cards

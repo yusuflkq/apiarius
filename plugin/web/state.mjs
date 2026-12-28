@@ -734,10 +734,29 @@ export function setRoute(next) {
   if ((route.session || null) !== VIEW.id) switchView(route.session || null);
 }
 
+/** How near its end, px, the chat counts as read to it. */
+const END_PX = 32;
+
+/**
+ * Whether the reader keeps to the chat's end, `mark` updated in place: the
+ * page scrolled as `sc` says now, `mark.top` where the last render left it. A
+ * move up since then, however short, means they are reading back
+ * (`mark.isBack`), so no render takes them down again, near the end or not;
+ * until they come back down to it. A page grown shorter also moves up, but is
+ * at its very end then.
+ */
+export function keepsToEnd(mark, sc) {
+  const left = sc.scrollHeight - sc.scrollTop - sc.clientHeight;
+  if (left <= 1 || (sc.scrollTop > mark.top && left < END_PX)) mark.isBack = false;
+  else if (sc.scrollTop < mark.top) mark.isBack = true;
+  mark.top = sc.scrollTop;
+  return !mark.isBack && left < END_PX;
+}
+
 /** Keeps where the page shown now is scrolled to; the chat read to its end keeps "the end". */
 export function saveScroll() {
   if (!scroller) return;
-  const atEnd = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 32;
+  const atEnd = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < END_PX;
   ui.scroll.set(shownKey, shownKey === 'chat' && atEnd ? 'end' : scroller.scrollTop);
 }
 
@@ -776,6 +795,7 @@ export const ui = {
   needOpen: new Map(),     // need id -> open, once you opened or folded it (else the first of the list is open)
   review: new Map(),       // scope -> { status, id, text, at }
   scroll: new Map(),       // route key -> scrollTop
+  chatMark: { top: 0, isBack: false }, // where the last render left the chat, and whether the reader went up from its end since (keepsToEnd)
   scrollTo: null,          // { id, on, until, focus }: an element to bring into view once route `on` shows it
   focusTo: null,           // an element id to focus after the next render (a composer)
   holdChat: false,         // the next render leaves the chat where it is ("Show more")

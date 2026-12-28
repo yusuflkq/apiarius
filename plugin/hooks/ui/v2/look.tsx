@@ -55,6 +55,11 @@ export function avatarAgentOf(row: Face): AV.AvatarAgent {
   }
 }
 
+/** Whether an agent's avatar has anything to move for: it starts, runs or waits on you. One done, failed, idle or stopped stands still. */
+export function isMoving(row: Pick<Face, 'status' | 'isStopped'>): boolean {
+  return !row.isStopped && (row.status === 'starting' || row.status === 'running' || row.status === 'waiting')
+}
+
 /**
  * An agent's avatar in the deck's style (web/avatars.mjs), `px` square, with
  * its status dot when `dot`, where Svg draws. The terminal draws its glyph in
@@ -67,13 +72,17 @@ export function avatarAgentOf(row: Face): AV.AvatarAgent {
  * redraw (a robot's one-time settle would play again and again) where a
  * frame's runs on. Its source changes only with its status or the style, so
  * it loads again only then. A frame with no control in it takes no Tab stop.
+ *
+ * Each frame is a document of its own that the Desktop keeps alive, so one is
+ * drawn only while the agent `isMoving`: an agent that ended is an image
+ * whatever `animated` says, and a pane full of them holds no frame at all.
  */
 export function avatar(kit: Kit, row: Face, px: number, opts: { dot?: boolean; animated?: boolean } = {}): RenderElement {
   const { Text } = kit
   const Svg = svgOf(kit)
   const agent = avatarAgentOf(row)
   if (Svg) {
-    const isAnimated = opts.animated === true
+    const isAnimated = opts.animated === true && isMoving(row)
     const source = AV.avatarSvg(avatarStyleOf(kit), agent, { size: px, dot: opts.dot === true, animated: isAnimated, ground: P.ground })
     if (isAnimated) return <Svg source={source} alt={`${row.title}'s avatar`} width={px} height={px} isInteractive />
     return <Svg source={source} alt={`${row.title}'s avatar`} width={px} height={px} />

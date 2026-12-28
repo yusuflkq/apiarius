@@ -9,9 +9,9 @@
  * - Its bound: the desktop draws nothing of a tree of 2000 elements or more,
  *   its strings counted. Every chart the views can ask for stays far under,
  *   and a drawing never passes MAX_NODES.
- * - Its connectors: a run down one Text of lines, a run across cut at its
- *   junctions, each on its own cells (the desktop's box-drawing glyphs are
- *   about 1.17 cells wide).
+ * - Its connectors: each line a Box, its border alone, centred in the cells it
+ *   runs through, no glyph (the desktop's box-drawing glyphs are neither a cell
+ *   wide nor a row tall, so a line of them broke up).
  *
  * The module is driven here as a surface drives it (as tests/org.test.ts
  * does), and through the deck, by the kit's own surface runtime.
@@ -34,11 +34,12 @@ import {
   orgCardLinesOf,
   orgCardsIn,
   orgLayoutOf,
-  orgPiecesOf,
+  orgLineBoxOf,
+  orgLineIn,
   orgPropsOf,
-  orgSegmentIn,
   orgViewOf,
   type OrgAgent,
+  type OrgLine,
   type OrgProps,
   type OrgStatus,
 } from '../hooks/ui/v2/orgLayout'
@@ -128,50 +129,38 @@ function cardsOf(node: Node | string, out: Node[] = []): Node[] {
   return out
 }
 
-/** The connector glyph drawn in each region cell (`x,y`), from the chart's parts; a cell drawn twice is listed. */
-function drawnWires(tree: Node): { cells: Map<string, string>; twice: string[]; faults: string[] } {
-  const cells = new Map<string, string>()
-  const twice: string[] = []
+/** A line's two Boxes as one string, whatever order their props came in. */
+const sorted = ({ cells, ink }: { cells: object; ink: object }) => JSON.stringify([cells, ink].map(props => Object.entries(props).sort(([a], [b]) => a.localeCompare(b))))
+
+/** The connector lines drawn, from the chart's parts, each as its two Boxes; what is wrong with any. */
+function drawnWires(tree: Node): { boxes: string[]; faults: string[] } {
+  const boxes: string[] = []
   const faults: string[] = []
-  const put = (x: number, y: number, glyph: string) => {
-    const cell = `${x},${y}`
-    if (cells.has(cell)) twice.push(cell)
-    cells.set(cell, glyph)
-  }
   const chart = tree.children[0] as Node
   for (const part of chart.children as Node[]) {
     if (typeof part.props.key === 'string') continue
-    const left = part.props.left as number
-    const top = part.props.top as number
-    const text = textOf(part)
-    if (typeof part.props.width === 'number') {
-      // a stretch across: clipped to its cells, in a box twice as wide, so it never wraps
-      const inner = part.children[0] as Node
-      if (part.props.overflow !== 'hidden' || part.props.height !== 1) faults.push(`a stretch at ${left},${top} not clipped to its row`)
-      if (Array.from(text).length !== part.props.width) faults.push(`a stretch at ${left},${top} of ${Array.from(text).length} glyphs in ${part.props.width} cells`)
-      if (!(typeof inner.props.width === 'number' && inner.props.width >= 2 * part.props.width && inner.props.flexShrink === 0)) faults.push(`a stretch at ${left},${top} that may wrap`)
-      if (!/^─+$/.test(text)) faults.push(`a stretch at ${left},${top} of ${text}`)
-      Array.from(text).forEach((glyph, i) => put(left + i, top, glyph))
-      continue
-    }
-    const lines = text.split('\n')
-    if (lines.some(line => Array.from(line).length !== 1)) faults.push(`a part at ${left},${top} not one glyph a line: ${JSON.stringify(text)}`)
-    lines.forEach((glyph, i) => put(left, top + i, glyph))
+    const { left, top, width, height } = part.props
+    const what = `a line at ${String(left)},${String(top)}`
+    const ink = part.children[0] as Node
+    if (part.children.length !== 1 || ink.children.length > 0) faults.push(`${what} of more than one Box in another`)
+    // whole cells for its place, the line centred in them
+    if (!Number.isInteger(left) || !Number.isInteger(top) || !Number.isInteger(width)) faults.push(`${what} not placed on whole cells`)
+    if (part.props.position !== 'absolute' || part.props.justifyContent !== 'center' || ink.props.flexShrink !== 0) faults.push(`${what} not centred in its cells`)
+    const { borderColor, ...line } = ink.props
+    if (typeof borderColor !== 'string') faults.push(`${what} of no colour`)
+    boxes.push(sorted({ cells: { left, top, width, height }, ink: line }))
   }
-  return { cells, twice, faults }
+  return { boxes, faults }
 }
 
-/** The connector glyph each region cell should show, from the layout. */
-function layoutWires(agents: OrgAgent[], laidIn: number, columns: number, rows: number, more: number, pan: Pan): Map<string, string> {
+/** The lines the region should show, from the layout. */
+function layoutWires(agents: OrgAgent[], laidIn: number, columns: number, rows: number, more: number, pan: Pan): string[] {
   const layout = orgLayoutOf(agents, laidIn)
   const view = orgViewOf(layout, columns, rows, { x: pan.panX, y: pan.panY }, more)
-  const cells = new Map<string, string>()
-  for (const segment of layout.segments) {
-    const shown = orgSegmentIn(segment, view)
-    if (!shown) continue
-    Array.from(shown.glyphs).forEach((glyph, i) => cells.set(shown.down ? `${shown.x},${shown.y + i}` : `${shown.x + i},${shown.y}`, glyph))
-  }
-  return cells
+  return layout.lines
+    .map(line => orgLineIn(line, view))
+    .filter((line): line is OrgLine => line !== null)
+    .map(line => sorted(orgLineBoxOf(line)))
 }
 
 /** Pans across and down a chart: where it starts, a step in, far each way. */
@@ -296,11 +285,11 @@ describe('org chart bound', () => {
         const layout = orgLayoutOf(props.agents, columns)
         const view = orgViewOf(layout, columns, 200, { x: 0, y: 0 }, props.more)
         expect(cardsOf(tree).length, what).toBe(orgCardsIn(layout, view).length)
-        // what connectors there are sit on their cells
+        // what connectors there are are the chart's first
         const wires = drawnWires(tree)
         const should = layoutWires(props.agents, columns, columns, 200, props.more, { panX: 0, panY: 0 })
         expect(wires.faults, what).toEqual([])
-        for (const [cell, glyph] of wires.cells) expect(should.get(cell), `${what} ${cell}`).toBe(glyph)
+        expect(wires.boxes, what).toEqual(should.slice(0, wires.boxes.length))
       }
     }
     // the cost of each part as the module draws it
@@ -312,7 +301,7 @@ describe('org chart bound', () => {
 // ------------------------------------------------------------ connectors
 
 describe('org chart connectors', () => {
-  test('every connector cell that shows drawn once, on its own cell: a run down one Text of one glyph a line, a run across cut at its junctions, each stretch of ─ clipped to its cells', () => {
+  test('every line that shows is drawn, clipped to the region, as one Box centred in whole cells: no glyph', () => {
     for (const [kind, make] of Object.entries(KINDS)) {
       for (const n of [3, 8, 17, 40]) {
         for (const columns of WIDTHS) {
@@ -321,28 +310,17 @@ describe('org chart connectors', () => {
             const what = `${kind} ${n} at ${columns}, panned ${pan.panX},${pan.panY}`
             const wires = drawnWires(drawn(props, columns, 1, pan))
             expect(wires.faults, what).toEqual([])
-            expect(wires.twice, what).toEqual([])
-            const should = layoutWires(props.agents, columns, columns, props.rows, props.more, pan)
-            expect([...wires.cells].sort(), what).toEqual([...should].sort())
+            expect(wires.boxes, what).toEqual(layoutWires(props.agents, columns, columns, props.rows, props.more, pan))
           }
         }
       }
     }
   })
 
-  test('a run across in pieces: each stretch of ─ one piece, every other glyph one of its own', () => {
-    expect(orgPiecesOf('┌────┴───┬──┐')).toEqual([
-      { at: 0, glyphs: '┌' },
-      { at: 1, glyphs: '────' },
-      { at: 5, glyphs: '┴' },
-      { at: 6, glyphs: '───' },
-      { at: 9, glyphs: '┬' },
-      { at: 10, glyphs: '──' },
-      { at: 12, glyphs: '┐' },
-    ])
-    expect(orgPiecesOf('──')).toEqual([{ at: 0, glyphs: '──' }])
-    expect(orgPiecesOf('┼')).toEqual([{ at: 0, glyphs: '┼' }])
-    expect(orgPiecesOf('')).toEqual([])
+  test('a line`s ink: a Box of no width down, of no height across, its border all there is of it; across, it reaches past the middle of its end cells, so corners close', () => {
+    const ink = { borderStyle: 'single', paddingX: 0, paddingY: 0, flexShrink: 0 }
+    expect(orgLineBoxOf({ x: 12, y: 6, length: 9, down: true, heat: 0 })).toEqual({ cells: { left: 12, top: 6, width: 1, height: 9 }, ink: { ...ink, width: 0, height: 9 } })
+    expect(orgLineBoxOf({ x: 12, y: 7, length: 14, down: false, heat: 2 })).toEqual({ cells: { left: 12, top: 7, width: 15, height: 0 }, ink: { ...ink, width: 14.2, height: 0 } })
   })
 })
 
@@ -458,10 +436,10 @@ test('the desktop`s own chart keeps inside the pane`s bounds: 60 agents nested u
     await press(ui, 'tab:org')
     expect(await ui.find({ type: 'Client' })).toBeUndefined()
     const chart = await ui.find({ key: 'org:chart' })
-    expect(chart?.props.width).toBe(columns - 1)
+    expect(chart?.props.width as number).toBeLessThanOrEqual(columns - 1)
     const cards = (await ui.findAll({ type: 'Box' })).filter(box => (box.key ?? '').startsWith('org:card:'))
     expect(cards).toHaveLength(60)
-    for (const card of cards) expect((card.props.left as number) + CARD_W).toBeLessThanOrEqual(columns - 1)
+    for (const card of cards) expect((card.props.left as number) + (card.props.width as number)).toBeLessThanOrEqual(chart?.props.width as number)
     const faces = (await ui.findAll({ type: 'Svg' })).filter(svg => String(svg.props.alt).endsWith("'s avatar"))
     expect(faces).toHaveLength(60)
     expect(faces.filter(svg => svg.props.isInteractive === true)).toHaveLength(MOST_MOVING)

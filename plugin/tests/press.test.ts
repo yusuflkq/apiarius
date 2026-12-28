@@ -6,12 +6,15 @@
  * drawing the Desktop still shows (it holds the new one back until the
  * pointer is up). So a draw the deck did not ask for hands back the tree it
  * drew last (hooks/renderMemo.ts), and every handle stays; what the deck
- * draws anew (a press, a new minute) still draws anew.
+ * draws anew (a press, a new minute) still draws anew, each Button that looks
+ * as it did kept with its handle (hooks/stableButtons.ts), so a click made as
+ * an agent's work redraws the pane lands too.
  */
 import type { On } from 'claude-code'
 import { expect, mock, test, type Engine } from 'claude-code/testing'
 
 import { newRenderMemo } from '../hooks/renderMemo'
+import { newStableButtons } from '../hooks/stableButtons'
 import { deck, newWorld, NOW, world } from './world'
 
 const SURFACES = ['desktop', 'terminal'] as const
@@ -90,7 +93,8 @@ test('a press on a tree handed back runs the newest view`s closure, and what it 
   await ui.redraw({ ...PANE, isFocused: true })
   expect(await ui.find({ key: 'key:b' })).toBeDefined()
   const page = handles(await ui.drawn())
-  expect(page['tab:now']).not.toBe(now['tab:now'])
+  // the tabs look the same over a page, so they are the same Buttons
+  expect(page['tab:chat']).toBe(now['tab:chat'])
 
   // the pressed button is gone, so the pane lets the keyboard go and takes it back: the page keeps its handles
   await ui.redraw({ ...PANE, isFocused: false })
@@ -129,6 +133,29 @@ test('a card`s time changes with the minute, not with the draw: a new minute dra
   expect(later).not.toBe(first)
   expect(String(later)).toMatch(/3m ago$/)
   await ui.unmount()
+})
+
+test('a draw that changes the pane keeps the handle of every Button that looks as it did, and a click made on the drawing before it lands', async ($, on) => {
+  const clock = await opened($, on)
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount(pane(surface))
+    const before = handles(await ui.drawn())
+    const said = (await ui.drawn()) as unknown
+    // the person writes and the Orchestrator starts: the pane has more to say
+    await $.prompt.submit({ text: `Fix the off-by-one for ${surface}`, origin: { kind: 'composer' }, wait: false })
+    await $.turn.start({ text: `Fix the off-by-one for ${surface}`, turnId: `t-${surface}` })
+    await clock.advance(1000)
+    await ui.redraw({ ...PANE })
+    expect(JSON.stringify(await ui.drawn())).not.toBe(JSON.stringify(said))
+    const after = handles(await ui.drawn())
+    for (const key of ['tab:chat', 'tab:org', 'tab:changes', 'tab:inspect', 'tab:settings']) expect(after[key], `${key} on ${surface}`).toBe(before[key])
+    await ui.press({ key: 'tab:org' })
+    await ui.redraw({ ...PANE })
+    expect((await ui.find({ key: 'tab:org' }))?.props.dimColor).toBe(false)
+    await ui.press({ key: 'tab:now' })
+    await ui.redraw({ ...PANE })
+    await ui.unmount()
+  }
 })
 
 test('the band keeps its Open button`s handle across a draw it did not ask for', async ($, on) => {
@@ -171,4 +198,29 @@ test('newRenderMemo: the same inputs hand back the same tree, other inputs or a 
   cyclic.self = cyclic
   expect(memo.of('band:desktop', [cyclic], draw)).toEqual({ n: 5 })
   expect(memo.of('band:desktop', [cyclic], draw)).toEqual({ n: 6 })
+})
+
+test('newStableButtons: a Button that looks the same is the same element and runs the newest press; another look, a drawing without it, or a key drawn twice builds one', async () => {
+  const buttons = newStableButtons()
+  let built = 0
+  type Props = { key?: string; label: string; onPress: () => string }
+  type Element = { n: number; props: Props }
+  const Button = (props: Props): Element => ({ n: ++built, props })
+  const first = buttons.of('pane', Button)({ key: 'a', label: 'A', onPress: () => 'old' })
+  const again = buttons.of('pane', Button)({ key: 'a', label: 'A', onPress: () => 'new' })
+  expect(again).toBe(first)
+  expect(first.props.onPress()).toBe('new')
+  // another site keeps its own; another look is another Button
+  expect(buttons.of('band', Button)({ key: 'a', label: 'A', onPress: () => '' })).not.toBe(first)
+  const relabelled = buttons.of('pane', Button)({ key: 'a', label: 'B', onPress: () => '' })
+  expect(relabelled).not.toBe(first)
+  // left out of one drawing, its handle went with that drawing
+  buttons.of('pane', Button)
+  expect(buttons.of('pane', Button)({ key: 'a', label: 'B', onPress: () => '' })).not.toBe(relabelled)
+  // two of one key in one drawing are two Buttons; one with no key is built each time
+  const draw = buttons.of('pane', Button)
+  const one = draw({ key: 'x', label: 'X', onPress: () => '1' })
+  const two = draw({ key: 'x', label: 'X', onPress: () => '2' })
+  expect([one === two, one.props.onPress(), two.props.onPress()]).toEqual([false, '1', '2'])
+  expect(draw({ label: 'X', onPress: () => '' })).not.toBe(draw({ label: 'X', onPress: () => '' }))
 })

@@ -13,7 +13,8 @@ import type { JsonValue, On } from 'claude-code'
 import { expect, mock, test, type Engine } from 'claude-code/testing'
 
 import { chartAgentsOf, orgFocusKeys } from '../hooks/ui/v2/org'
-import { CARD_H, CARD_W, MAX_ROWS, orgLayoutOf, orgPiecesOf, type OrgLayout, type OrgProps } from '../hooks/ui/v2/orgLayout'
+import { orgChartPlanOf } from '../hooks/ui/v2/orgChart'
+import { CARD_H, CARD_W, MAX_ROWS, orgLayoutOf, orgLineBoxOf, type OrgProps } from '../hooks/ui/v2/orgLayout'
 import { treeRowsOf } from '../hooks/ui/v2/orgTree'
 import { P } from '../hooks/ui/v2/palette'
 import type { Kit } from '../hooks/ui/types'
@@ -73,15 +74,10 @@ async function keysOf(ui: { findAll: (q: { type: 'Button' }) => Promise<{ key?: 
 }
 
 
-/** Box-drawing glyphs alone, a connector's Text: one glyph, a stretch of `─`, or a run down (lines). */
-const WIRE = /^[│─┌┐└┘├┤┬┴┼\n]+$/
+/** A desktop's kit as `orgChartPlanOf` reads one, `columns` across. */
+const chartKit = (columns: number) => ({ surface: 'desktop', columns, Svg: () => null }) as unknown as Kit
 
-/** The chart's connector pieces as the pane draws them: a run down one Text, a run across one a junction or a stretch of `─`. */
-function wirePiecesOf(layout: OrgLayout): number {
-  return layout.segments.reduce((sum, segment) => sum + (segment.down ? 1 : orgPiecesOf(segment.glyphs).length), 0)
-}
-
-test('the tabs are 1 Dashboard · 2 Chat · 3 Org · 4 Changes · 5 Inspect · 6 Settings; on the desktop Org is a chart of the pane`s own elements: a card an agent where the layout puts it, its avatar, its name a Button that opens its page, over box-drawing connectors', async ($, on) => {
+test('the tabs are 1 Dashboard · 2 Chat · 3 Org · 4 Changes · 5 Inspect · 6 Settings; on the desktop Org is a chart of the pane`s own elements: a card an agent where the layout puts it, its avatar, its name a Button that opens its page, over the lines that join them', async ($, on) => {
   const state = sampleState()
   await demo($, on, state)
   const ui = await $.ui.mount(pane('desktop'))
@@ -101,13 +97,18 @@ test('the tabs are 1 Dashboard · 2 Chat · 3 Org · 4 Changes · 5 Inspect · 6
   const agents = chartAgentsOf(state)
   expect(agents[0]).toMatchObject({ id: 'main', parent: null, label: 'Orchestrator' })
   expect(agents.find(one => one.id === IDS.tester)?.parent).toBe(IDS.builder)
-  const layout = orgLayoutOf(agents, 83)
+  const layout = orgChartPlanOf(chartKit(83), agents)!.layout
   expect(layout.width).toBeLessThanOrEqual(83)
-  expect((await ui.find({ key: 'org:chart' }))?.props).toMatchObject({ width: 83, height: layout.height })
-  // each card where the layout puts it, centred in the pane, CARD_W by CARD_H, bordered
-  const left = Math.floor((83 - layout.width) / 2)
+  // its cards as wide as the pane holds without a row more than cards of CARD_W take
+  const least = orgLayoutOf(agents, 83)
+  expect(layout.height).toBe(least.height)
+  expect(layout.cardW).toBeGreaterThanOrEqual(CARD_W)
+  // the chart its own size, in the middle of the pane by the pane's own layout, however wide a cell is there
+  expect((await ui.find({ key: 'org:middle' }))?.props).toMatchObject({ flexDirection: 'row', justifyContent: 'center' })
+  expect((await ui.find({ key: 'org:chart' }))?.props).toMatchObject({ width: layout.width, height: layout.height })
+  // each card where the layout puts it, bordered, what it says in its middle
   for (const card of layout.cards) {
-    expect((await ui.find({ key: `org:card:${card.agent.id}` }))?.props).toMatchObject({ position: 'absolute', left: left + card.x, top: card.y, width: CARD_W, height: CARD_H, borderStyle: 'round' })
+    expect((await ui.find({ key: `org:card:${card.agent.id}` }))?.props).toMatchObject({ position: 'absolute', left: card.x, top: card.y, width: layout.cardW, height: CARD_H, borderStyle: 'round', justifyContent: 'center', paddingY: 0 })
   }
   // its name a plain Button keyed as the agent's row, in the layout's order; its type, model and tokens, and its one line
   expect(await keysOf(ui, 'agent:')).toEqual(layout.cards.map(card => W.agentKeyOf(card.agent.id)))
@@ -124,10 +125,16 @@ test('the tabs are 1 Dashboard · 2 Chat · 3 Org · 4 Changes · 5 Inspect · 6
   // one done stands still: an image, no frame
   const done = state.agents.find((row): row is W.V2AgentRow => row.row === 'agent' && row.status === 'done' && !row.isStopped)!
   expect(faces.find(svg => svg.props.alt === `${done.title}'s avatar`)?.props.isInteractive).toBeUndefined()
-  // the connectors: a run down one Text of lines, a run across cut at its junctions
-  const wires = (await ui.findAll({ type: 'Text' })).filter(text => WIRE.test(text.text))
-  expect(wires).toHaveLength(wirePiecesOf(layout))
-  expect(wires.some(text => text.text.includes('\n'))).toBe(true)
+  // the connectors: each line of the layout a Box, and no box-drawing glyph anywhere on the chart
+  const chart = (await ui.find({ key: 'org:chart' }))!
+  const wires = (chart.children as { type: string; props: Record<string, unknown>; children: { props: Record<string, unknown> }[] }[]).filter(part => part.props.key === undefined)
+  expect(wires).toHaveLength(layout.lines.length)
+  layout.lines.forEach((line, i) => {
+    const { cells, ink } = orgLineBoxOf(line)
+    expect(wires[i]!.props).toMatchObject({ position: 'absolute', ...cells })
+    expect(wires[i]!.children[0]!.props).toMatchObject(ink)
+  })
+  expect(chart.text).not.toMatch(/[─│┌┐└┘├┤┬┴┼]/)
   // a name opens its page
   await press(ui, W.agentKeyOf(IDS.builder))
   expect((await ui.find({ key: 'page:head' }))?.text).toContain('builder')
@@ -141,7 +148,7 @@ test('a click on an agent`s avatar, or anywhere on its card, opens its page as i
   await demo($, on, state)
   const ui = await $.ui.mount(pane('desktop'))
   await press(ui, 'tab:org')
-  const layout = orgLayoutOf(chartAgentsOf(state), 83)
+  const layout = orgChartPlanOf(chartKit(83), chartAgentsOf(state))!.layout
   for (const card of layout.cards) {
     const id = card.agent.id
     // the card's last part: a blank plain Button at its four edges, its name's Button kept (the focus moves among those)

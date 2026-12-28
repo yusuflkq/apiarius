@@ -35,7 +35,7 @@
  */
 import { clamp, create, h, icon, patch } from './basics.mjs';
 import {
-  access, closeDrawer, conn, connect, isWide, IX, navigate, parseRoute, PeerWait, retryNow, route, S, saveScroll, scrollSoon,
+  access, closeDrawer, conn, connect, isWide, IX, keepsToEnd, navigate, parseRoute, PeerWait, retryNow, route, S, saveScroll, scrollSoon,
   SessionsPage, setRoute, setShut, switchView, TABS, toast, toggleSessions, ui
 } from './state.mjs';
 import { Avatar, Dot, Drawer, drawerStyle, Empty, Header } from './parts.mjs';
@@ -278,7 +278,7 @@ export function renderNow() {
   // Keep the chat at its newest row when the reader is already there (a send takes it there;
   // "Show more" leaves it where it is, so the reader goes on from the cut).
   const sc = scroller;
-  const atEnd = !!sc && route.tab === 'chat' && shownKey === 'chat' && sc.scrollHeight - sc.scrollTop - sc.clientHeight < 32;
+  const atEnd = !!sc && route.tab === 'chat' && shownKey === 'chat' && keepsToEnd(ui.chatMark, sc);
   const pin = route.tab === 'chat' && (ui.pinChat || (!ui.holdChat && atEnd));
   ui.pinChat = false;
   ui.holdChat = false;
@@ -299,7 +299,12 @@ function afterRender(pin) {
     const was = ui.scroll.get(route.key);
     scroller.scrollTop = was === 'end' || (was == null && route.key === 'chat') ? scroller.scrollHeight : was || 0;
     shownKey = route.key;
-  } else if (scroller && pin) scroller.scrollTop = scroller.scrollHeight;
+    ui.chatMark.isBack = false;
+  } else if (scroller && pin) {
+    scroller.scrollTop = scroller.scrollHeight;
+    ui.chatMark.isBack = false;
+  }
+  if (scroller && route.tab === 'chat') ui.chatMark.top = scroller.scrollTop;
   if (ui.focusTo) {
     const el = document.getElementById(ui.focusTo);
     if (el) { el.focus(); if (el.setSelectionRange) { const n = el.value.length; try { el.setSelectionRange(n, n); } catch { /* not text */ } } }

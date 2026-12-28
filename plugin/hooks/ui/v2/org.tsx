@@ -5,7 +5,7 @@
  *
  * - On the desktop, the chart in the pane's own elements (./orgChart): a
  *   bordered card an agent, its avatar, name, type, model and one line,
- *   placed where ./orgLayout lays it out, over box-drawing connectors, as
+ *   placed where ./orgLayout lays it out, over the lines that join them, as
  *   wide as the pane at most and as tall as it needs (the pane scrolls).
  * - Where that chart cannot draw on the desktop (a tree too broad for the
  *   pane even wrapped, or too large for the Desktop's bound), the chart's

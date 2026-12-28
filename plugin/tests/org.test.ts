@@ -19,14 +19,13 @@ import {
   CARD_W,
   GAP_X,
   GAP_Y,
-  GLYPH_STROKES,
   MAX_AGENTS,
   orgAgentsOf,
   orgCardAt,
   orgCardLinesOf,
   orgCardsIn,
   orgLayoutOf,
-  orgSegmentIn,
+  orgLineIn,
   orgSizeOf,
   orgViewOf,
   type OrgAgent,
@@ -64,23 +63,58 @@ const mid = (c: OrgCard) => c.x + HALF
 const at = (L: OrgLayout, id: string) => ({ x: card(L, id).x, y: card(L, id).y })
 const isInCard = (L: OrgLayout, x: number, y: number) => L.cards.some(c => x >= c.x && x < c.x + CARD_W && y >= c.y && y < c.y + CARD_H)
 
-/** The connector glyph in each cell, by `x,y`, and any cell two segments draw. */
-function wiresOf(L: OrgLayout): { grid: Map<string, string>; twice: string[] } {
-  const grid = new Map<string, string>()
-  const twice: string[] = []
-  for (const s of L.segments) {
-    Array.from(s.glyphs).forEach((glyph, i) => {
-      const cell = s.down ? `${s.x},${s.y + i}` : `${s.x + i},${s.y}`
-      if (grid.has(cell)) twice.push(cell)
-      grid.set(cell, glyph)
-    })
+const UP = 1
+const DOWN = 2
+const LEFT = 4
+const RIGHT = 8
+
+/** The strokes of each cell the lines run through, as the box-drawing glyph that has them: how these tests picture and walk the connectors. */
+const GLYPHS: Readonly<Record<number, string>> = {
+  [UP | DOWN]: '│',
+  [LEFT | RIGHT]: '─',
+  [DOWN | RIGHT]: '┌',
+  [DOWN | LEFT]: '┐',
+  [UP | RIGHT]: '└',
+  [UP | LEFT]: '┘',
+  [UP | DOWN | RIGHT]: '├',
+  [UP | DOWN | LEFT]: '┤',
+  [DOWN | LEFT | RIGHT]: '┬',
+  [UP | LEFT | RIGHT]: '┴',
+  [UP | DOWN | LEFT | RIGHT]: '┼',
+}
+const GLYPH_STROKES: Readonly<Record<string, { up: boolean; down: boolean; left: boolean; right: boolean }>> = Object.fromEntries(
+  Object.entries(GLYPHS).map(([strokes, glyph]) => {
+    const n = Number(strokes)
+    return [glyph, { up: (n & UP) > 0, down: (n & DOWN) > 0, left: (n & LEFT) > 0, right: (n & RIGHT) > 0 }]
+  }),
+)
+
+/**
+ * The connector lines on a grid of cells, by `x,y`: a line across on the row
+ * whose top edge it runs along, half a stroke in its end cells; a line down
+ * through its rows, meeting the line across it starts or ends on. A cell left
+ * with a lone stroke (a line that ends in the open) shows as `?`.
+ */
+function wiresOf(L: OrgLayout): Map<string, string> {
+  const strokes = new Map<string, number>()
+  const add = (x: number, y: number, more: number) => strokes.set(`${x},${y}`, (strokes.get(`${x},${y}`) ?? 0) | more)
+  for (const line of L.lines) {
+    if (line.down) continue
+    for (let i = 0; i <= line.length; i++) add(line.x + i, line.y, (i > 0 ? LEFT : 0) | (i < line.length ? RIGHT : 0))
   }
-  return { grid, twice }
+  const buses = new Set(strokes.keys())
+  for (const line of L.lines) {
+    if (!line.down) continue
+    const end = line.y + line.length
+    for (let y = line.y; y < end; y++) add(line.x, y, y === line.y && buses.has(`${line.x},${y}`) ? DOWN : UP | DOWN)
+    if (buses.has(`${line.x},${end}`)) add(line.x, end, UP)
+  }
+  return new Map([...strokes].map(([cell, n]) => [cell, GLYPHS[n] ?? '?']))
 }
 
 /** One row of connectors as text, from column `from` to `to`, a space where none is. */
 function wireRow(L: OrgLayout, y: number, from: number, to: number): string {
-  const { grid } = wiresOf(L)
+  const grid = wiresOf(L)
   let row = ''
   for (let x = from; x <= to; x++) row += grid.get(`${x},${y}`) ?? ' '
   return row
@@ -120,8 +154,8 @@ function reach(grid: ReadonlyMap<string, string>, x: number, y: number): Set<str
  * and checked once: a property test runs this over hundreds of charts.
  */
 function expectSound(L: OrgLayout, what: string) {
-  const { grid, twice } = wiresOf(L)
-  const faults = twice.map(cell => `cell ${cell} drawn twice`)
+  const grid = wiresOf(L)
+  const faults = [...grid].filter(([, glyph]) => glyph === '?').map(([cell]) => `a line ends in the open at ${cell}`)
   for (const c of L.cards) {
     if (c.x < 0 || c.y < 0 || c.x + CARD_W > L.width || c.y + CARD_H > L.height) faults.push(`${c.agent.id} outside the chart`)
   }
@@ -312,7 +346,7 @@ describe('orgLayout', () => {
     const L = orgLayoutOf([MAIN], 84)
     expect(L.cards.map(c => [c.agent.id, c.x, c.y, c.depth])).toEqual([['main', 0, 0, 0]])
     expect([L.width, L.height, L.hidden, L.focus]).toEqual([CARD_W, CARD_H, 0, HALF])
-    expect(L.segments).toEqual([])
+    expect(L.lines).toEqual([])
     expect(orgSizeOf([MAIN], 84)).toEqual({ columns: 84, rows: CARD_H })
     expectSound(L, 'one agent')
   })
@@ -340,16 +374,20 @@ describe('orgLayout', () => {
       ['B', 56, 8, 1],
     ])
     expect([L.width, L.height]).toEqual([81, 22])
-    // the bus under the Orchestrator: blue from A to the stem, grey on to B
-    const bus = L.segments.filter(s => s.y === CARD_H + 1 && !s.down)
-    expect(bus).toEqual([
-      { x: 26, y: 7, glyphs: `┌${'─'.repeat(13)}┴`, down: false, heat: 2 },
-      { x: 41, y: 7, glyphs: `${'─'.repeat(27)}┐`, down: false, heat: 0 },
-    ])
-    // A's own bus: blue toward A1, which runs
-    expect(L.segments.filter(s => s.y === 15).map(s => [s.x, s.glyphs, s.heat])).toEqual([
-      [12, `┌${'─'.repeat(13)}┴`, 2],
-      [27, `${'─'.repeat(13)}┐`, 0],
+    // under the Orchestrator and under A: blue all the way down to the one that runs, grey on to the other; the blue last, so it is drawn on top
+    expect(L.lines).toEqual([
+      { x: 40, y: 7, length: 28, down: false, heat: 0 },
+      { x: 26, y: 15, length: 14, down: false, heat: 0 },
+      { x: 40, y: 6, length: 1, down: true, heat: 0 },
+      { x: 68, y: 7, length: 1, down: true, heat: 0 },
+      { x: 26, y: 14, length: 1, down: true, heat: 0 },
+      { x: 40, y: 15, length: 1, down: true, heat: 0 },
+      { x: 26, y: 7, length: 14, down: false, heat: 2 },
+      { x: 12, y: 15, length: 14, down: false, heat: 2 },
+      { x: 40, y: 6, length: 1, down: true, heat: 2 },
+      { x: 26, y: 7, length: 1, down: true, heat: 2 },
+      { x: 26, y: 14, length: 1, down: true, heat: 2 },
+      { x: 12, y: 15, length: 1, down: true, heat: 2 },
     ])
     expectSound(L, 'nested')
   })
@@ -496,7 +534,7 @@ describe('orgLayout, past one screen', () => {
     expect(orgAgentsOf('nope')).toEqual([])
     expect(orgAgentsOf(undefined)).toEqual([])
     expect(orgLayoutOf(raw as OrgAgent[], 84).cards.map(c => c.agent.id)).toEqual(['a', 'b'])
-    expect(orgLayoutOf([], 84)).toMatchObject({ width: 0, height: 0, cards: [], segments: [], hidden: 0 })
+    expect(orgLayoutOf([], 84)).toMatchObject({ width: 0, height: 0, cards: [], lines: [], hidden: 0 })
     expect(orgSizeOf([], 84)).toEqual({ columns: 84, rows: 1 })
   })
 
@@ -536,6 +574,24 @@ describe('orgLayout, past one screen', () => {
   })
 })
 
+describe('orgLayout, wider cards', () => {
+  test('`cardW` lays the same tree out in wider cards: sound, its lines on their centres, a click hit on the whole card', () => {
+    const L = orgLayoutOf([MAIN, ...team(4)], 68, { cardW: 31 })
+    expect(['main', 'k1', 'k2', 'k3', 'k4'].map(id => at(L, id))).toEqual([
+      { x: 17, y: 0 },
+      { x: 0, y: 8 },
+      { x: 34, y: 8 },
+      { x: 0, y: 16 },
+      { x: 34, y: 16 },
+    ])
+    expect([L.width, L.height, L.cardW, L.focus]).toEqual([65, 22, 31, 32])
+    expect(wireRow(L, 7, 15, 49)).toBe(`┌${'─'.repeat(16)}┼${'─'.repeat(16)}┐`)
+    const view = orgViewOf(L, 68, 22)
+    expect(orgCardAt(L, view, view.x + 30, 8)).toBe('k1')
+    expect(orgCardAt(L, view, view.x + 31, 8)).toBeNull()
+  })
+})
+
 describe('orgLayout, hit-test and clipping', () => {
   test('a cell hits the card it is in, the pan applied; a cell off every card, outside the region or on the note row hits none', () => {
     const L = orgLayoutOf([MAIN, ...team(4)], 84)
@@ -566,15 +622,16 @@ describe('orgLayout, hit-test and clipping', () => {
 
   test('a view keeps only what shows: a run across or down cut at the region edges, a card off it left out', () => {
     const V = (x: number, y: number) => ({ x, y, columns: 20, rows: 10, panX: 0, panY: 0, note: '' })
-    const across = { x: 10, y: 3, glyphs: '┌───┐', down: false, heat: 0 as const }
-    expect(orgSegmentIn(across, V(-12, 0))).toEqual({ x: 0, y: 3, glyphs: '──┐', down: false })
-    expect(orgSegmentIn(across, V(7, 0))).toEqual({ x: 17, y: 3, glyphs: '┌──', down: false })
-    expect(orgSegmentIn(across, V(0, -4))).toBeNull()
-    expect(orgSegmentIn(across, V(-15, 0))).toBeNull()
-    const down = { x: 5, y: 2, glyphs: '││││', down: true, heat: 2 as const }
-    expect(orgSegmentIn(down, V(0, -4))).toEqual({ x: 5, y: 0, glyphs: '││', down: true })
-    expect(orgSegmentIn(down, V(0, 6))).toEqual({ x: 5, y: 8, glyphs: '││', down: true })
-    expect(orgSegmentIn(down, V(-6, 0))).toBeNull()
+    const across = { x: 10, y: 3, length: 4, down: false, heat: 0 as const }
+    expect(orgLineIn(across, V(-12, 0))).toEqual({ ...across, x: 0, length: 2 })
+    // to the middle of the region's last column
+    expect(orgLineIn(across, V(7, 0))).toEqual({ ...across, x: 17, length: 2 })
+    expect(orgLineIn(across, V(0, -4))).toBeNull()
+    expect(orgLineIn(across, V(-15, 0))).toBeNull()
+    const down = { x: 5, y: 2, length: 4, down: true, heat: 2 as const }
+    expect(orgLineIn(down, V(0, -4))).toEqual({ ...down, y: 0, length: 2 })
+    expect(orgLineIn(down, V(0, 6))).toEqual({ ...down, y: 8, length: 2 })
+    expect(orgLineIn(down, V(-6, 0))).toBeNull()
 
     const L = orgLayoutOf(WIDE, 68)
     const atRight = orgViewOf(L, 68, 31, { x: -100, y: 0 })
@@ -728,10 +785,7 @@ describe('org.client', () => {
       const left = part.props.left as number
       const top = part.props.top as number
       if (typeof part.props.key === 'string') continue
-      // a stretch across clipped to its cells, else one glyph, or a run down one glyph a line
-      const lines = textOf(part).split('\n')
-      const across = typeof part.props.width === 'number' ? part.props.width : Math.max(...lines.map(line => Array.from(line).length))
-      const down = lines.length
+      const [across, down] = [part.props.width as number, part.props.height as number]
       expect(left >= 0 && left + across <= 68 && top >= 0 && top + down <= 30, `a connector at ${left},${top}`).toBe(true)
     }
     expect(drawnCards(ui.tree).length).toBe(8)

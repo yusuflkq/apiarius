@@ -948,6 +948,25 @@ test('every agent a message names opens its drawer: the sender`s avatar and name
   assert.equal(find(find(group('m1792013340000_you_main'), 'cg-head')[0], 'party-link').length, 0)
 })
 
+test('Chat keeps to its end only while the reader does: a few pixels up and no render takes them down again, until they come back to the end', () => {
+  const p = page()
+  p.run('var mark = { top: 600, isBack: false }; var at = (scrollTop, scrollHeight) => keepsToEnd(mark, { scrollTop, scrollHeight, clientHeight: 400 })')
+  // at the end, then a new row below it: still kept to
+  assert.equal(p.run('at(600, 1000)'), true)
+  assert.equal(p.run('at(600, 1020)'), true)
+  // 5 px up, well inside the 32 px that count as the end: let go, render after render
+  assert.equal(p.run('at(595, 1000)'), false)
+  assert.equal(p.run('at(595, 1000)'), false)
+  assert.equal(p.run('at(590, 1000)'), false)
+  // back down near the end: kept to again
+  assert.equal(p.run('at(596, 1000)'), true)
+  // the page grew shorter, so the browser moved it up to its new end: that is no reading back
+  assert.equal(p.run('at(500, 900)'), true)
+  // far up, and down but not to the end
+  assert.equal(p.run('at(100, 900)'), false)
+  assert.equal(p.run('at(300, 900)'), false)
+})
+
 test('Chat`s long messages fold to about six lines; a cut one loads /message/<id> once, the chat held where it is', async () => {
   const p = page({ hash: '#/chat' })
   p.load(SAMPLE)

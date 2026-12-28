@@ -1,6 +1,6 @@
 /**
  * The Org tab's org chart, a surface module: each agent a bordered card over
- * box-drawing connectors, the Orchestrator at the top and nested agents under
+ * the lines that join them, the Orchestrator at the top and nested agents under
  * their parent, laid out by ./orgLayout.ts and drawn with the surface's own
  * elements.
  *
@@ -19,8 +19,8 @@
  *
  * Bounded: the desktop draws nothing of a tree of 2000 elements or more, so a
  * drawing keeps to MAX_NODES (cards first, a card past it counted in "+N
- * more"); only what shows in the region is drawn, a connector run as one
- * Text (a run down one Text of lines), a run across cut at its junctions.
+ * more"); only what shows in the region is drawn, each connector line a Box
+ * that is its border alone (orgLineBoxOf).
  *
  * Pan, hover and a drag under way live in `surface.state`, written only from
  * the input handlers, so a redraw (each new state of the deck hands new
@@ -42,8 +42,8 @@ import {
   orgCardLinesOf,
   orgCardsIn,
   orgLayoutOf,
-  orgPiecesOf,
-  orgSegmentIn,
+  orgLineBoxOf,
+  orgLineIn,
   orgSizeOfLayout,
   orgViewOf,
   type OrgAgent,
@@ -225,7 +225,7 @@ function cardOf({ Box, Text }: Elements, agent: OrgAgent, left: number, top: num
   const isCut = shows < CARD_H
   const at = isCut ? { flexShrink: 0 } : { key: `card:${agent.id}`, position: 'absolute' as const, left, top }
   const card = (
-    <Box {...at} width={CARD_W} height={CARD_H} flexDirection="column" paddingX={1} borderStyle="round" borderColor={border} {...fill}>
+    <Box {...at} width={CARD_W} height={CARD_H} flexDirection="column" justifyContent="center" paddingX={1} paddingY={0} borderStyle="round" borderColor={border} {...fill}>
       <Text wrap="truncate-end">
         <Text color={DOT[agent.status]}>●</Text>
         <Text bold>{` ${lines.name}`}</Text>
@@ -247,49 +247,19 @@ function cardOf({ Box, Text }: Elements, agent: OrgAgent, left: number, top: num
   )
 }
 
-/**
- * The connectors that show in the view, in at most `room` elements: a run
- * down one Text of one glyph a line (NODES.down); a run across in pieces
- * (orgPiecesOf), each junction one glyph on its cell (NODES.glyph) and each
- * stretch of `─` one Text clipped to its cells (NODES.stretch), drawn in a
- * box twice as wide as its cells so it never wraps.
- */
-function wiresOf({ Box, Text }: Elements, layout: OrgLayout, view: OrgView, room: number): RenderElement[] {
+/** The connectors that show in the view, in at most `room` elements, each line NODES.line of them. */
+function wiresOf({ Box }: Elements, layout: OrgLayout, view: OrgView, room: number): RenderElement[] {
   const parts: RenderElement[] = []
-  let left = room
-  for (const segment of layout.segments) {
-    const shown = orgSegmentIn(segment, view)
+  for (const line of layout.lines) {
+    const shown = orgLineIn(line, view)
     if (!shown) continue
-    const color = WIRE[segment.heat]
-    if (shown.down) {
-      if (left < NODES.down) return parts
-      left -= NODES.down
-      parts.push(
-        <Box position="absolute" left={shown.x} top={shown.y}>
-          <Text color={color}>{Array.from(shown.glyphs).join('\n')}</Text>
-        </Box>,
-      )
-      continue
-    }
-    for (const piece of orgPiecesOf(shown.glyphs)) {
-      const length = Array.from(piece.glyphs).length
-      const cost = length > 1 ? NODES.stretch : NODES.glyph
-      if (left < cost) return parts
-      left -= cost
-      parts.push(
-        length > 1 ? (
-          <Box position="absolute" left={shown.x + piece.at} top={shown.y} width={length} height={1} overflow="hidden">
-            <Box width={length * 2} flexShrink={0}>
-              <Text color={color}>{piece.glyphs}</Text>
-            </Box>
-          </Box>
-        ) : (
-          <Box position="absolute" left={shown.x + piece.at} top={shown.y}>
-            <Text color={color}>{piece.glyphs}</Text>
-          </Box>
-        ),
-      )
-    }
+    if ((parts.length + 1) * NODES.line > room) return parts
+    const { cells, ink } = orgLineBoxOf(shown)
+    parts.push(
+      <Box position="absolute" {...cells} flexDirection="row" justifyContent="center">
+        <Box {...ink} borderColor={WIRE[shown.heat]} />
+      </Box>,
+    )
   }
   return parts
 }
